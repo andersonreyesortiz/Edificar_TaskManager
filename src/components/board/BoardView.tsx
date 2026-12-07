@@ -148,7 +148,7 @@ function TimeCell({ task }: { task: BoardTask }) {
   );
 }
 
-function AddTaskRow({ boardId, groupId }: { boardId: string; groupId: string }) {
+function AddTaskRow({ boardId, groupId, status }: { boardId: string; groupId?: string; status?: TaskStatus }) {
   const [title, setTitle] = useState("");
   const [pending, start] = useTransition();
   return (
@@ -159,7 +159,7 @@ function AddTaskRow({ boardId, groupId }: { boardId: string; groupId: string }) 
         const t = title;
         setTitle("");
         start(async () => {
-          await createTask({ boardId, groupId, title: t });
+          await createTask({ boardId, groupId, status, title: t });
         });
       }}
       className="flex items-center gap-2 px-3 py-1.5"
@@ -338,9 +338,10 @@ function TableView({
 }: Props & { groupBy: "groups" | "status" }) {
   const statuses = useStatuses();
   const byStatus = groupBy === "status";
-  // En la vista por estado, cada estado con tareas es un grupo "virtual".
+  // En la vista por estado, cada estado es un grupo "virtual": los que tienen tareas y,
+  // para quien puede crear tareas, también los estados activos vacíos (para agregar ahí).
   const groups: BoardGroup[] = byStatus
-    ? statuses.all.filter((s) => tasks.some((t) => t.status === s.value)).map((s) => ({ id: `status:${s.value}`, name: s.label, color: s.color }))
+    ? statuses.all.filter((s) => tasks.some((t) => t.status === s.value) || (canEdit && !s.hidden)).map((s) => ({ id: `status:${s.value}`, name: s.label, color: s.color }))
     : boardGroups;
   const inGroup = (t: BoardTask, g: BoardGroup) => (byStatus ? `status:${t.status}` === g.id : t.groupId === g.id);
 
@@ -691,7 +692,12 @@ function TableView({
                     )}
                   </tbody>
                 </table>
-                {canEdit && !byStatus && <AddTaskRow boardId={boardId} groupId={g.id} />}
+                {canEdit &&
+                  (byStatus ? (
+                    <AddTaskRow boardId={boardId} groupId={boardGroups[0]?.id} status={g.id.slice("status:".length) as TaskStatus} />
+                  ) : (
+                    <AddTaskRow boardId={boardId} groupId={g.id} />
+                  ))}
                 {rows.length > 0 && <StatusBar tasks={rows} label={`${done} de ${rows.length} cerradas`} />}
               </div>
             )}
