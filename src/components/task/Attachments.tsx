@@ -179,7 +179,7 @@ export function Attachments({
       ) : (
         items.length === 0 && (
           <p className="text-sm text-muted">
-            {driveReady ? "Sin archivos adjuntos." : "Sin archivos adjuntos. (Un superadministrador debe conectar Google Drive en Equipo para poder adjuntar.)"}
+            {driveReady ? "Sin archivos adjuntos." : "Sin archivos adjuntos. (Un superadministrador debe conectar Google Drive y elegir la carpeta en Equipo para poder adjuntar.)"}
           </p>
         )
       )}

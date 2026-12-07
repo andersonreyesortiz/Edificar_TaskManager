@@ -1,22 +1,26 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
 import { prisma } from "@/lib/prisma";
-import { APP_NAME } from "@/lib/constants";
 
 /**
  * Conexión con Google Drive para guardar los archivos adjuntos de las tareas.
  *
- * Un superadministrador conecta UNA cuenta de Google (la institucional) desde Equipo.
- * Se guarda su "refresh token" cifrado en AppSetting y con él la app sube y lee archivos.
- * Se usa el permiso drive.file: la app solo ve los archivos y carpetas que ella misma creó.
- * Los archivos no se comparten en Drive: se descargan a través de la app, que revisa permisos.
+ * Un superadministrador conecta UNA cuenta de Google (la institucional) desde Equipo y elige
+ * la carpeta donde se guardan (puede estar en una unidad compartida). Se guarda su
+ * "refresh token" cifrado en AppSetting y con él la app sube y lee archivos.
+ * Se pide el permiso completo de Drive porque la carpeta la elige la persona (puede existir de antes);
+ * la app solo crea, lee y manda a la papelera archivos dentro de esa carpeta.
+ * Los archivos no se comparten desde la app: se descargan a través de ella, que revisa permisos.
  */
 
-export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
+/** Parámetros para que todas las llamadas funcionen también con unidades compartidas. */
+const ALL = "supportsAllDrives=true";
 export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024; // 100 MB
 
 const KEY_TOKEN = "drive.refreshToken";
 const KEY_EMAIL = "drive.email";
 const KEY_ROOT = "drive.rootFolderId";
+const KEY_ROOT_NAME = "drive.rootFolderName";
 const boardFolderKey = (boardId: string) => `drive.folder.${boardId}`;
 
 // ---------- cifrado de valores sensibles (AES-256-GCM con una clave derivada de AUTH_SECRET) ----------
@@ -93,21 +97,43 @@ export async function completeDriveConnection(origin: string, code: string) {
   cachedToken = { value: tok.access_token, expires: Date.now() + 50 * 60_000 };
   const about = await driveFetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)");
   const email = ((await about.json()) as { user?: { emailAddress?: string } }).user?.emailAddress ?? "";
-
-  // Si cambia la cuenta, las carpetas anteriores ya no son accesibles: se crean de nuevo.
-  const prevEmail = await getSetting(KEY_EMAIL);
-  if (prevEmail && prevEmail !== email) {
-    await prisma.appSetting.deleteMany({ where: { OR: [{ key: KEY_ROOT }, { key: { startsWith: "drive.folder." } }] } });
-  }
   await setSetting(KEY_TOKEN, encrypt(tok.refresh_token));
   await setSetting(KEY_EMAIL, email);
-  await rootFolder();
   return email;
 }
 
 export async function driveStatus() {
-  const [token, email] = await Promise.all([getSetting(KEY_TOKEN), getSetting(KEY_EMAIL)]);
-  return { connected: Boolean(token), email };
+  const [token, email, folderId, folderName] = await Promise.all([getSetting(KEY_TOKEN), getSetting(KEY_EMAIL), getSetting(KEY_ROOT), getSetting(KEY_ROOT_NAME)]);
+  return { connected: Boolean(token), email, folderId, folderName, ready: Boolean(token && folderId) };
+}
+
+/** Saca el id de carpeta de un enlace de Drive (…/folders/<id>) o lo toma tal cual. */
+export function parseFolderId(input: string) {
+  const t = input.trim();
+  const m = t.match(/folders\/([\w-]{10,})/) ?? t.match(/[?&]id=([\w-]{10,})/);
+  if (m) return m[1];
+  return /^[\w-]{10,}$/.test(t) ? t : null;
+}
+
+/** Elige la carpeta principal de adjuntos. Verifica que exista y que se pueda escribir en ella. */
+export async function setRootFolder(input: string) {
+  const id = parseFolderId(input);
+  if (!id) throw new Error("Pega el enlace de la carpeta de Drive (el que aparece en el navegador al abrirla).");
+  const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${id}?fields=id,name,mimeType,trashed,driveId,capabilities(canAddChildren)&${ALL}`);
+  if (!res.ok) throw new Error("No se encontró la carpeta, o la cuenta conectada no tiene acceso a ella.");
+  const f = (await res.json()) as { id: string; name: string; mimeType: string; trashed?: boolean; driveId?: string; capabilities?: { canAddChildren?: boolean } };
+  if (f.mimeType !== FOLDER_MIME || f.trashed) throw new Error("El enlace no es de una carpeta activa.");
+  if (!f.capabilities?.canAddChildren) throw new Error("La cuenta conectada no puede agregar archivos en esa carpeta.");
+  let label = f.name;
+  if (f.driveId) {
+    const d = await driveFetch(`https://www.googleapis.com/drive/v3/drives/${f.driveId}?fields=name`);
+    if (d.ok) label = `${((await d.json()) as { name: string }).name} › ${f.name}`;
+  }
+  // Las subcarpetas por tablero se vuelven a crear dentro de la nueva carpeta.
+  await prisma.appSetting.deleteMany({ where: { key: { startsWith: "drive.folder." } } });
+  await setSetting(KEY_ROOT, f.id);
+  await setSetting(KEY_ROOT_NAME, label);
+  return label;
 }
 
 export async function disconnectDrive() {
@@ -143,7 +169,7 @@ async function accessToken() {
 
 export class DriveNotConnected extends Error {
   constructor() {
-    super("Los archivos adjuntos aún no están activados: un superadministrador debe conectar Google Drive en Equipo.");
+    super("Los archivos adjuntos aún no están activados: un superadministrador debe conectar Google Drive y elegir la carpeta en Equipo.");
   }
 }
 
@@ -164,7 +190,7 @@ async function driveJson<T>(url: string, init: RequestInit = {}): Promise<T> {
 const FOLDER_MIME = "application/vnd.google-apps.folder";
 
 async function createFolder(name: string, parent?: string) {
-  const f = await driveJson<{ id: string }>("https://www.googleapis.com/drive/v3/files?fields=id", {
+  const f = await driveJson<{ id: string }>(`https://www.googleapis.com/drive/v3/files?fields=id&${ALL}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, mimeType: FOLDER_MIME, ...(parent ? { parents: [parent] } : {}) }),
@@ -174,17 +200,16 @@ async function createFolder(name: string, parent?: string) {
 
 /** ¿La carpeta existe y no está en la papelera? */
 async function folderAlive(id: string) {
-  const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${id}?fields=trashed`);
+  const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${id}?fields=trashed&${ALL}`);
   if (!res.ok) return false;
   return !((await res.json()) as { trashed?: boolean }).trashed;
 }
 
 async function rootFolder() {
   const id = await getSetting(KEY_ROOT);
-  if (id && (await folderAlive(id))) return id;
-  const created = await createFolder(`${APP_NAME} - Adjuntos`);
-  await setSetting(KEY_ROOT, created);
-  return created;
+  if (!id) throw new DriveNotConnected();
+  if (!(await folderAlive(id))) throw new Error("La carpeta de adjuntos en Drive ya no existe o está en la papelera. Un superadministrador debe elegir otra en Equipo.");
+  return id;
 }
 
 /** Una carpeta por tablero dentro de la carpeta principal. */
@@ -203,7 +228,7 @@ export async function boardFolder(boardId: string, boardName: string) {
  * con la dirección que devuelve (así no pasa por el servidor y no hay límite de 4.5 MB).
  */
 export async function startUpload(opts: { folderId: string; name: string; mimeType: string; size: number; origin: string; taskId: string }) {
-  const res = await driveFetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,parents,appProperties", {
+  const res = await driveFetch(`https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size&${ALL}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json; charset=UTF-8",
@@ -222,18 +247,18 @@ export async function startUpload(opts: { folderId: string; name: string; mimeTy
 export type DriveFile = { id: string; name: string; mimeType: string; size?: string; trashed?: boolean; appProperties?: Record<string, string> };
 
 export async function getFile(id: string) {
-  return driveJson<DriveFile>(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?fields=id,name,mimeType,size,trashed,appProperties`);
+  return driveJson<DriveFile>(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?fields=id,name,mimeType,size,trashed,appProperties&${ALL}`);
 }
 
 export async function downloadFile(id: string) {
-  const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?alt=media`);
+  const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?alt=media&${ALL}`);
   if (!res.ok || !res.body) throw new Error(`No se pudo leer el archivo en Google Drive (${res.status}).`);
   return res;
 }
 
 /** Manda el archivo a la papelera de Drive (se puede recuperar desde Drive durante 30 días). */
 export async function trashFile(id: string) {
-  const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}`, {
+  const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?${ALL}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ trashed: true }),

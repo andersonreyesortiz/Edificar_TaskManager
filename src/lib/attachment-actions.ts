@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/session";
 import { assertTaskProgress, boardLevel, isSuperAdmin } from "@/lib/access";
-import { boardFolder, disconnectDrive, getFile, MAX_ATTACHMENT_BYTES, startUpload, trashFile } from "@/lib/drive";
+import { boardFolder, disconnectDrive, getFile, MAX_ATTACHMENT_BYTES, setRootFolder, startUpload, trashFile } from "@/lib/drive";
 
 const sizeLabel = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
@@ -85,4 +85,17 @@ export async function disconnectDriveAction() {
   await disconnectDrive();
   await prisma.activity.create({ data: { userId: user.id, action: "drive.disconnected", detail: "desconectó Google Drive (archivos adjuntos)" } });
   revalidatePath("/team");
+}
+
+export async function setDriveFolderAction(_prev: { error?: string; ok?: string } | null, form: FormData) {
+  try {
+    const user = await requireUser();
+    if (!isSuperAdmin(user)) return { error: "Solo un superadministrador puede hacer esto." };
+    const label = await setRootFolder(String(form.get("folder") ?? ""));
+    await prisma.activity.create({ data: { userId: user.id, action: "drive.folder", detail: `eligió la carpeta de Drive para adjuntos: ${label}` } });
+    revalidatePath("/team");
+    return { ok: `Los adjuntos se guardarán en ${label}.` };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "No se pudo usar esa carpeta." };
+  }
 }

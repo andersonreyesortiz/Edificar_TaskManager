@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { adminDepartmentIds, isSuperAdmin, membersManageableWhere, visiblePeopleWhere } from "@/lib/access";
 import { DatabaseBackup, Download, HardDrive } from "lucide-react";
 import { driveStatus } from "@/lib/drive";
-import { DisconnectDriveButton } from "./drive-parts";
+import { DisconnectDriveButton, DriveFolderForm } from "./drive-parts";
 import { fmtDateTime, roleMeta } from "@/lib/constants";
 import { Avatar } from "@/components/Avatar";
 import { DepartmentsPanel, InviteForm, InviteLink, ProfileName, RevokeButton, RoleSelect, ActiveToggle } from "./parts";
@@ -161,14 +161,22 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
             <div className="max-w-xl">
               <h2 className="flex items-center gap-2 font-semibold"><HardDrive size={16} className="text-[#00A0E3]" /> Archivos adjuntos (Google Drive)</h2>
               <p className="mt-1 text-sm text-muted">
-                Los archivos que se adjuntan a las tareas se guardan en la carpeta «EdificarTM - Adjuntos» del Drive conectado, con una
-                subcarpeta por tablero. Solo quienes tienen acceso a la tarea pueden abrirlos desde la app.
+                Los archivos que se adjuntan a las tareas se guardan en la carpeta de Drive elegida (puede ser de una unidad compartida),
+                con una subcarpeta por tablero. Desde la app solo los abre quien tiene acceso a la tarea; en Drive los ve quien tenga
+                acceso a esa carpeta.
               </p>
               <p className="mt-2 text-sm">
                 {drive.connected
-                  ? <>Conectado a <span className="font-medium">{drive.email}</span>.</>
-                  : <span className="text-muted">Sin conectar: todavía no se pueden adjuntar archivos.</span>}
+                  ? <>1. Cuenta conectada: <span className="font-medium">{drive.email}</span>.</>
+                  : <span className="text-muted">1. Conecta la cuenta de Google que guardará los archivos.</span>}
               </p>
+              {drive.connected && (
+                <p className="mt-1 text-sm">
+                  {drive.folderId
+                    ? <>2. Carpeta: <a className="font-medium underline" href={`https://drive.google.com/drive/folders/${drive.folderId}`} target="_blank" rel="noopener">{drive.folderName}</a>.</>
+                    : <span className="text-muted">2. Elige la carpeta donde se guardarán los adjuntos.</span>}
+                </p>
+              )}
               {driveResult === "ok" && <p className="mt-2 text-sm text-green-700">Google Drive quedó conectado.</p>}
               {driveResult === "cancelado" && <p className="mt-2 text-sm text-muted">Se canceló la conexión con Google Drive.</p>}
               {driveResult === "error" && <p className="mt-2 text-sm text-red-600">No se pudo conectar Google Drive{driveMsg ? `: ${driveMsg}` : "."}</p>}
@@ -180,6 +188,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
               {drive.connected && <DisconnectDriveButton />}
             </div>
           </div>
+          {drive.connected && <DriveFolderForm current={drive.folderId} />}
         </section>
       )}
 

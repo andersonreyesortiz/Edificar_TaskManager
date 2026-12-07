@@ -152,7 +152,7 @@ export async function TaskPanel({
             <Attachments
               taskId={task.id}
               canUpload={canProgress}
-              driveReady={drive.connected}
+              driveReady={drive.ready}
               items={task.attachments.map((a) => ({
                 id: a.id,
                 name: a.name,
