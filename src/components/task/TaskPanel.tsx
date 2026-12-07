@@ -4,6 +4,8 @@ import { fmtDate, fmtDateTime, formatMinutes, isClosed } from "@/lib/constants";
 import { Avatar } from "@/components/Avatar";
 import { AssigneePicker, DateCell, PrioritySelect, StatusSelect } from "@/components/board/cells";
 import { MentionText } from "./Mentions";
+import { Attachments } from "./Attachments";
+import { driveStatus } from "@/lib/drive";
 import type { Person } from "@/components/board/types";
 import { ColumnCell } from "@/components/board/columns";
 import { TYPE_ICONS } from "@/components/board/column-icons";
@@ -61,11 +63,13 @@ export async function TaskPanel({
       comments: { orderBy: { createdAt: "asc" }, include: { user: { select: personSelect } } },
       activities: { orderBy: { createdAt: "desc" }, take: 30, include: { user: { select: personSelect } } },
       values: { select: { columnId: true, value: true } },
+      attachments: { orderBy: { createdAt: "asc" }, include: { uploadedBy: { select: personSelect } } },
     },
   });
   if (!task || task.boardId !== boardId) return null;
 
   const canProgress = canEdit || (await isAssigned(user.id, task.id));
+  const drive = await driveStatus();
   const running = await prisma.timeEntry.findFirst({ where: { userId: user.id, endedAt: null, taskId } });
   const ownMinutes = task.timeEntries.reduce((a, e) => a + e.minutes, 0);
   const subMinutes = task.subtasks.reduce((a, s) => a + s.timeEntries.reduce((b, e) => b + e.minutes, 0), 0);
@@ -144,6 +148,22 @@ export async function TaskPanel({
           ) : (
             <p className="whitespace-pre-wrap text-sm text-ink/80">{task.description ? <MentionText text={task.description} people={people} /> : <span className="text-muted">Sin descripción</span>}</p>
           )}
+          <div className="mt-3">
+            <Attachments
+              taskId={task.id}
+              canUpload={canProgress}
+              driveReady={drive.connected}
+              items={task.attachments.map((a) => ({
+                id: a.id,
+                name: a.name,
+                mimeType: a.mimeType,
+                size: a.size,
+                createdAt: relative(a.createdAt),
+                uploadedBy: a.uploadedBy.name ?? a.uploadedBy.email,
+                canDelete: canEdit || a.uploadedById === user.id,
+              }))}
+            />
+          </div>
         </section>
 
         {!task.parentId && (

@@ -58,6 +58,7 @@ model User {
   invitationsMade Invitation[]  @relation("Inviter")
   notifications   Notification[] @relation("NotificationUser")
   notificationsSent Notification[] @relation("NotificationActor")
+  attachments     TaskAttachment[]
 }
 
 model Account {
@@ -234,6 +235,7 @@ model Task {
   comments    Comment[]
   values      TaskColumnValue[]
   activities  Activity[]
+  attachments TaskAttachment[]
 
   @@index([boardId])
   @@index([groupId])
@@ -361,4 +363,29 @@ model TaskColumnValue {
 
   @@id([taskId, columnId])
   @@index([columnId])
+}
+
+/// Archivo adjunto a una tarea. El archivo vive en Google Drive (cuenta institucional conectada);
+/// aquí solo se guardan sus datos. Se descarga a través de la app, que revisa los permisos.
+model TaskAttachment {
+  id           String   @id @default(cuid())
+  taskId       String
+  driveFileId  String   @unique
+  name         String
+  mimeType     String
+  size         Int
+  uploadedById String
+  createdAt    DateTime @default(now())
+
+  task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  uploadedBy User @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@index([taskId])
+}
+
+/// Ajustes de la app (por ejemplo, la conexión con Google Drive). Los valores sensibles van cifrados.
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }

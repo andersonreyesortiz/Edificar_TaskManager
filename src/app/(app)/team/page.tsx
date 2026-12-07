@@ -2,17 +2,20 @@ import { headers } from "next/headers";
 import { requireUser } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 import { adminDepartmentIds, isSuperAdmin, membersManageableWhere, visiblePeopleWhere } from "@/lib/access";
-import { DatabaseBackup, Download } from "lucide-react";
+import { DatabaseBackup, Download, HardDrive } from "lucide-react";
+import { driveStatus } from "@/lib/drive";
+import { DisconnectDriveButton } from "./drive-parts";
 import { fmtDateTime, roleMeta } from "@/lib/constants";
 import { Avatar } from "@/components/Avatar";
 import { DepartmentsPanel, InviteForm, InviteLink, ProfileName, RevokeButton, RoleSelect, ActiveToggle } from "./parts";
 
-export default async function TeamPage({ searchParams }: { searchParams: Promise<{ board?: string }> }) {
+export default async function TeamPage({ searchParams }: { searchParams: Promise<{ board?: string; drive?: string; msg?: string }> }) {
   const me = await requireUser();
-  const { board } = await searchParams;
+  const { board, drive: driveResult, msg: driveMsg } = await searchParams;
   const h = await headers();
   const origin = process.env.APP_URL ?? `${h.get("x-forwarded-proto") ?? "http"}://${h.get("host")}`;
   const isAdmin = isSuperAdmin(me);
+  const drive = isAdmin ? await driveStatus() : null;
   const myAdminDepts = await adminDepartmentIds(me);
   const isAnyAdmin = isAdmin || myAdminDepts.length > 0;
   // Los dueños de tableros también pueden invitar gente a sus propios tableros.
@@ -149,6 +152,34 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
               ? <>Últimos respaldos: {backups.map((b) => `${fmtDateTime(b.createdAt)} (${b.user.name ?? b.user.email})`).join(" · ")}</>
               : "Todavía no se ha descargado ningún respaldo."}
           </p>
+        </section>
+      )}
+
+      {isAdmin && drive && (
+        <section className="card mt-6 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="max-w-xl">
+              <h2 className="flex items-center gap-2 font-semibold"><HardDrive size={16} className="text-[#00A0E3]" /> Archivos adjuntos (Google Drive)</h2>
+              <p className="mt-1 text-sm text-muted">
+                Los archivos que se adjuntan a las tareas se guardan en la carpeta «EdificarTM - Adjuntos» del Drive conectado, con una
+                subcarpeta por tablero. Solo quienes tienen acceso a la tarea pueden abrirlos desde la app.
+              </p>
+              <p className="mt-2 text-sm">
+                {drive.connected
+                  ? <>Conectado a <span className="font-medium">{drive.email}</span>.</>
+                  : <span className="text-muted">Sin conectar: todavía no se pueden adjuntar archivos.</span>}
+              </p>
+              {driveResult === "ok" && <p className="mt-2 text-sm text-green-700">Google Drive quedó conectado.</p>}
+              {driveResult === "cancelado" && <p className="mt-2 text-sm text-muted">Se canceló la conexión con Google Drive.</p>}
+              {driveResult === "error" && <p className="mt-2 text-sm text-red-600">No se pudo conectar Google Drive{driveMsg ? `: ${driveMsg}` : "."}</p>}
+            </div>
+            <div className="flex items-center gap-2">
+              <a href="/api/drive/connect" className="btn-primary inline-flex items-center gap-2">
+                <HardDrive size={14} /> {drive.connected ? "Cambiar cuenta" : "Conectar Google Drive"}
+              </a>
+              {drive.connected && <DisconnectDriveButton />}
+            </div>
+          </div>
         </section>
       )}
 

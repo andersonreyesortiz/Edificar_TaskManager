@@ -48,8 +48,8 @@ async function main() {
           const delegate = tx[t] as unknown as Delegate;
           let n = 0;
           for (let i = 0; i < rows.length; i += 500) n += (await delegate.createMany({ data: rows.slice(i, i + 500) })).count;
-          console.log(`  ${t}: ${n} de ${backup.counts[t]}`);
-          if (n !== backup.counts[t]) throw new Error(`No coincide el número de registros en ${t}.`);
+          console.log(`  ${t}: ${n} de ${backup.counts[t] ?? 0}`);
+          if (n !== (backup.counts[t] ?? 0)) throw new Error(`No coincide el número de registros en ${t}.`);
         }
       },
       { timeout: 10 * 60_000 },

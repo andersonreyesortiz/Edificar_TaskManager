@@ -19,6 +19,7 @@ export const BACKUP_TABLES = [
   "taskColumnValue",
   "timeEntry",
   "comment",
+  "taskAttachment",
   "notification",
   "activity",
 ] as const;
