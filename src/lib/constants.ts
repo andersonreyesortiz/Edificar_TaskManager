@@ -4,6 +4,7 @@ export const APP_NAME = "EdificarTM";
 import type { Priority, Role, TaskStatus } from "@prisma/client";
 
 export const STATUSES: { value: TaskStatus; label: string; color: string; soft: string }[] = [
+  { value: "UNASSIGNED", label: "Sin asignar", color: "#8b8f99", soft: "#f3f4f6" },
   { value: "TODO", label: "Por hacer", color: "#64748b", soft: "#f1f5f9" },
   { value: "IN_PROGRESS", label: "En curso", color: "#2563eb", soft: "#dbeafe" },
   { value: "REVIEW", label: "En revisión", color: "#9333ea", soft: "#f3e8ff" },

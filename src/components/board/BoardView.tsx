@@ -176,8 +176,9 @@ function AddTaskRow({ boardId, groupId }: { boardId: string; groupId: string }) 
   );
 }
 
-/** Vista por estado: un botón que crea la tarea en el grupo "Sin Asignar" del tablero. */
+/** Vista por estado: un botón que crea la tarea con estado "Sin asignar" en el primer grupo del tablero. */
 function AddUnassignedTask({ boardId }: { boardId: string }) {
+  const statusLabel = useStatuses().meta("UNASSIGNED").label;
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [pending, start] = useTransition();
@@ -195,7 +196,7 @@ function AddUnassignedTask({ boardId }: { boardId: string }) {
         const t = title.trim();
         setTitle("");
         start(async () => {
-          await createTask({ boardId, title: t, unassignedGroup: true });
+          await createTask({ boardId, title: t, status: "UNASSIGNED" });
         });
       }}
       className="flex flex-wrap items-center gap-2"
@@ -220,7 +221,7 @@ function AddUnassignedTask({ boardId }: { boardId: string }) {
       <button type="button" onClick={() => { setTitle(""); setOpen(false); }} className="btn-outline">
         Cancelar
       </button>
-      <span className="text-xs text-muted">Se guarda en el grupo «Sin Asignar».</span>
+      <span className="text-xs text-muted">Se crea con el estado «{statusLabel}».</span>
     </form>
   );
 }

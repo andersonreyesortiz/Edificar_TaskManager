@@ -552,11 +552,8 @@ const taskInput = z.object({
   groupId: z.string().nullable().optional(),
   parentId: z.string().nullable().optional(),
   title: z.string().min(1).max(300),
-  /** Crear en el grupo "Sin Asignar" (se crea si no existe), p. ej. desde la vista por estado. */
-  unassignedGroup: z.boolean().optional(),
+  status: z.enum(STATUSES.map((s) => s.value) as [TaskStatus, ...TaskStatus[]]).optional(),
 });
-
-const UNASSIGNED_GROUP = "Sin Asignar";
 
 export async function createTask(input: z.infer<typeof taskInput>) {
   const user = await requireUser();
@@ -567,16 +564,12 @@ export async function createTask(input: z.infer<typeof taskInput>) {
     const parent = await prisma.task.findUniqueOrThrow({ where: { id: data.parentId } });
     if (parent.boardId !== data.boardId) throw new Error("La subtarea debe estar en el mismo tablero.");
     groupId = parent.groupId;
-  } else if (data.unassignedGroup) {
-    let group = await prisma.group.findFirst({ where: { boardId: data.boardId, name: { equals: UNASSIGNED_GROUP, mode: "insensitive" } } });
-    if (!group) {
-      const lastGroup = await prisma.group.findFirst({ where: { boardId: data.boardId }, orderBy: { position: "desc" } });
-      group = await prisma.group.create({
-        data: { boardId: data.boardId, name: UNASSIGNED_GROUP, color: "#94a3b8", position: (lastGroup?.position ?? -1) + 1 },
-      });
-    }
-    groupId = group.id;
+  } else if (!groupId) {
+    // Sin grupo indicado (p. ej. desde la vista por estado): va al primer grupo del tablero.
+    const first = await prisma.group.findFirst({ where: { boardId: data.boardId }, orderBy: { position: "asc" } });
+    groupId = first?.id ?? null;
   }
+  const status = data.parentId ? undefined : data.status;
   const last = await prisma.task.findFirst({
     where: { boardId: data.boardId, groupId, parentId: data.parentId ?? null },
     orderBy: { position: "desc" },
@@ -589,6 +582,7 @@ export async function createTask(input: z.infer<typeof taskInput>) {
       title: data.title,
       createdById: user.id,
       position: (last?.position ?? -1) + 1,
+      ...(status ? { status, completedAt: isClosed(status) ? new Date() : null } : {}),
     },
   });
   await log(
@@ -868,7 +862,7 @@ export async function startTimer(taskId: string) {
   const stopped = await stopRunning(user);
   await prisma.timeEntry.create({ data: { taskId, userId: user.id, startedAt: new Date() } });
   const task = await prisma.task.findUniqueOrThrow({ where: { id: taskId } });
-  if (task.status === "TODO") {
+  if (task.status === "TODO" || task.status === "UNASSIGNED") {
     await prisma.task.update({ where: { id: taskId }, data: { status: "IN_PROGRESS" } });
     await log(user, "task.status", `cambió el estado de «${t.title}» a En curso`, { boardId: t.boardId, taskId });
   }
