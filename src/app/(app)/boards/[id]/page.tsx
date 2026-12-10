@@ -124,6 +124,7 @@ export default async function BoardPage({
         isAdmin={manageMembers}
         allUsers={allUsers}
         canManage={canManage}
+        canDuplicate={canEdit && user.role !== "GUEST"}
         department={board.department}
         departmentOptions={isSuperAdmin(user) || canManage ? deptOptions : []}
         canUnsetDepartment={isSuperAdmin(user)}

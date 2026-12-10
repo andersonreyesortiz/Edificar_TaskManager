@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { BoardRole, ColumnType, Prisma, Priority, Role, TaskStatus, User } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin, requireUser } from "@/lib/session";
-import { adminDepartmentIds, assertManageMembers, canManagePeople, isSuperAdmin, assertBoardAccess, assertBoardEdit, assertTaskAccess, assertTaskEdit, assertTaskProgress, canManageBoard } from "@/lib/access";
+import { adminDepartmentIds, assertManageMembers, canManagePeople, isSuperAdmin, assertBoardAccess, assertBoardEdit, assertTaskAccess, assertTaskEdit, assertTaskProgress, boardLevel, canManageBoard } from "@/lib/access";
 import { BOARD_COLORS, priorityMeta, statusMeta, isClosed, CLOSE_VERB, STATUSES } from "@/lib/constants";
 import { AuthError } from "next-auth";
 import { notify, sendInvitationEmail } from "@/lib/notify";
@@ -245,6 +245,171 @@ export async function importBoardFromExcel(formData: FormData): Promise<{ error:
   );
   refresh();
   redirect(`/boards/${boardId}`);
+}
+
+export type DuplicateBoardOptions = {
+  name: string;
+  /** structure: grupos, columnas y ajustes. all: además tareas, subtareas y valores de columnas. */
+  mode: "structure" | "all";
+  /** Copia los responsables de las tareas y los valores de columnas de personas (solo con mode "all"). */
+  keepPeople: boolean;
+  /** Copia los miembros del tablero con su permiso. */
+  keepMembers: boolean;
+};
+
+/** Id nuevo para copiar filas en bloque sabiendo de antemano el id de cada una. */
+const newId = () => "c" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+
+/**
+ * Duplica un tablero (como «Duplicar tablero» de monday): siempre grupos, columnas personalizadas,
+ * orden y ancho de columnas, columnas ocultas y estados; opcionalmente tareas, subtareas y valores.
+ * No copia tiempos registrados, comentarios, adjuntos ni historial: la copia empieza su propio historial.
+ * Pueden duplicar los editores y quienes administran el tablero (no los invitados).
+ */
+export async function duplicateBoard(boardId: string, opts: DuplicateBoardOptions): Promise<{ error: string } | void> {
+  const user = await requireUser();
+  if (user.role === "GUEST") return { error: "Los invitados no pueden crear tableros." };
+  const level = await boardLevel(user, boardId);
+  if (level !== "manage" && level !== "edit") return { error: "Solo los editores del tablero pueden duplicarlo." };
+
+  const src = await prisma.board.findUnique({
+    where: { id: boardId },
+    include: {
+      groups: { orderBy: { position: "asc" } },
+      columns: { orderBy: [{ position: "asc" }, { createdAt: "asc" }] },
+      members: true,
+    },
+  });
+  if (!src || src.archived) return { error: "El tablero no existe." };
+  const withTasks = opts.mode === "all";
+  const keepPeople = withTasks && !!opts.keepPeople;
+  const name = (opts.name ?? "").trim().slice(0, 120) || `Copia de ${src.name}`.slice(0, 120);
+
+  const tasks = withTasks
+    ? await prisma.task.findMany({
+        where: { boardId },
+        orderBy: [{ parentId: { sort: "asc", nulls: "first" } }, { position: "asc" }, { createdAt: "asc" }],
+        include: { values: true, assignees: { select: { userId: true } } },
+      })
+    : [];
+  if (tasks.length > 5000) return { error: "El tablero tiene más de 5000 tareas: duplica solo la estructura." };
+
+  // Se queda en el mismo departamento si la persona puede crear tableros ahí.
+  const departmentId =
+    src.departmentId &&
+    (isSuperAdmin(user) || (await prisma.departmentMember.count({ where: { departmentId: src.departmentId, userId: user.id } })) > 0)
+      ? src.departmentId
+      : null;
+
+  // Equivalencias de ids viejos → nuevos.
+  const groupIds = new Map(src.groups.map((g) => [g.id, newId()]));
+  const columnIds = new Map(src.columns.map((c) => [c.id, newId()]));
+  const taskIds = new Map(tasks.map((t) => [t.id, newId()]));
+  const mapKey = (k: string) => columnIds.get(k) ?? k;
+  const peopleCols = new Set(src.columns.filter((c) => c.type === "PEOPLE").map((c) => c.id));
+  const widths = Object.fromEntries(
+    Object.entries((src.columnWidths ?? {}) as Record<string, number>).map(([k, v]) => [mapKey(k), v]),
+  );
+
+  // Miembros: la persona que duplica queda como dueña; se copian los demás con su permiso y,
+  // si se conservan responsables, se agregan como colaboradores para que vean sus tareas.
+  const members = new Map<string, BoardRole>();
+  if (opts.keepMembers) for (const m of src.members) if (m.userId !== user.id) members.set(m.userId, m.role);
+  if (keepPeople) {
+    for (const t of tasks) for (const a of t.assignees) if (a.userId !== user.id && !members.has(a.userId)) members.set(a.userId, "COLLABORATOR");
+  }
+  const activeIds = new Set(
+    (await prisma.user.findMany({ where: { id: { in: [...members.keys()] }, active: true }, select: { id: true } })).map((u) => u.id),
+  );
+
+  const newBoardId = await prisma.$transaction(
+    async (tx) => {
+      const board = await tx.board.create({
+        data: {
+          name,
+          description: src.description,
+          color: src.color,
+          ownerId: user.id,
+          departmentId,
+          hiddenColumns: src.hiddenColumns.map(mapKey),
+          autoGroupByStatus: src.autoGroupByStatus,
+          columnOrder: src.columnOrder.map(mapKey),
+          columnWidths: widths as Prisma.InputJsonValue,
+          statusConfig: (src.statusConfig ?? {}) as Prisma.InputJsonValue,
+          members: {
+            create: [
+              { userId: user.id, role: "EDITOR" },
+              ...[...members].filter(([id]) => activeIds.has(id)).map(([userId, role]) => ({ userId, role })),
+            ],
+          },
+        },
+      });
+      if (src.groups.length) {
+        await tx.group.createMany({
+          data: src.groups.map((g) => ({ id: groupIds.get(g.id)!, boardId: board.id, name: g.name, color: g.color, position: g.position })),
+        });
+      } else {
+        await tx.group.create({ data: { boardId: board.id, name: "Grupo1", color: "#00A0E3", position: 0 } });
+      }
+      if (src.columns.length) {
+        await tx.boardColumn.createMany({
+          data: src.columns.map((c) => ({
+            id: columnIds.get(c.id)!,
+            boardId: board.id,
+            name: c.name,
+            type: c.type,
+            position: c.position,
+            settings: (c.settings ?? {}) as Prisma.InputJsonValue,
+          })),
+        });
+      }
+      if (tasks.length) {
+        // Las tareas principales van antes que sus subtareas (orden de la consulta).
+        const rows: Prisma.TaskCreateManyInput[] = tasks.map((t) => ({
+          id: taskIds.get(t.id)!,
+          boardId: board.id,
+          groupId: t.groupId ? (groupIds.get(t.groupId) ?? null) : null,
+          parentId: t.parentId ? (taskIds.get(t.parentId) ?? null) : null,
+          title: t.title,
+          description: t.description,
+          status: t.status,
+          priority: t.priority,
+          startDate: t.startDate,
+          dueDate: t.dueDate,
+          estimateMinutes: t.estimateMinutes,
+          position: t.position,
+          createdById: user.id,
+          completedAt: t.completedAt,
+        }));
+        for (let i = 0; i < rows.length; i += 1000) await tx.task.createMany({ data: rows.slice(i, i + 1000) });
+
+        const values: Prisma.TaskColumnValueCreateManyInput[] = [];
+        const assignees: Prisma.TaskAssigneeCreateManyInput[] = [];
+        for (const t of tasks) {
+          const id = taskIds.get(t.id)!;
+          for (const v of t.values) {
+            if (peopleCols.has(v.columnId) && !keepPeople) continue;
+            const columnId = columnIds.get(v.columnId);
+            if (columnId && v.value !== null) values.push({ taskId: id, columnId, value: v.value as Prisma.InputJsonValue });
+          }
+          if (keepPeople) for (const a of t.assignees) assignees.push({ taskId: id, userId: a.userId, assignedById: user.id });
+        }
+        for (let i = 0; i < values.length; i += 1000) await tx.taskColumnValue.createMany({ data: values.slice(i, i + 1000) });
+        for (let i = 0; i < assignees.length; i += 1000) await tx.taskAssignee.createMany({ data: assignees.slice(i, i + 1000) });
+      }
+      return board.id;
+    },
+    { timeout: 60_000 },
+  );
+
+  const parents = tasks.filter((t) => !t.parentId).length;
+  const what = withTasks
+    ? `${src.groups.length} grupos, ${src.columns.length} columnas, ${parents} tareas y ${tasks.length - parents} subtareas${keepPeople ? " (con responsables)" : ""}`
+    : `solo estructura: ${src.groups.length} grupos y ${src.columns.length} columnas`;
+  await log(user, "board.duplicated", `creó el tablero «${name}» como copia de «${src.name}» (${what})`, { boardId: newBoardId, boardName: name });
+  await log(user, "board.copied", `duplicó este tablero como «${name}»`, { boardId, boardName: src.name });
+  refresh();
+  redirect(`/boards/${newBoardId}`);
 }
 
 export async function updateBoard(boardId: string, data: { name?: string; description?: string | null; color?: string }) {

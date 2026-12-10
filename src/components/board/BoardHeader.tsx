@@ -11,6 +11,7 @@ import { Popover } from "@/components/Popover";
 import { ExportMenu } from "@/components/ExportMenu";
 import { Avatar } from "@/components/Avatar";
 import { AvatarStack } from "./cells";
+import { DuplicateBoardButton } from "./DuplicateBoardButton";
 import type { Person } from "./types";
 
 export function BoardHeader({
@@ -20,6 +21,7 @@ export function BoardHeader({
   isAdmin,
   allUsers,
   canManage,
+  canDuplicate,
   department,
   departmentOptions,
   canUnsetDepartment,
@@ -37,6 +39,8 @@ export function BoardHeader({
   canUnsetDepartment: boolean;
   allUsers: Person[];
   canManage: boolean;
+  /** Editores y administradores del tablero (no invitados) pueden duplicarlo */
+  canDuplicate: boolean;
   view: "table" | "kanban";
   stats: { total: number; done: number; minutes: number };
 }) {
@@ -192,6 +196,7 @@ export function BoardHeader({
               </div>
             )}
           </Popover>
+          {canDuplicate && <DuplicateBoardButton boardId={board.id} boardName={board.name} />}
           {canManage && (
             <button
               onClick={() => confirm("¿Archivar este tablero? Dejará de aparecer para todos.") && start(() => archiveBoard(board.id))}
