@@ -893,8 +893,24 @@ export async function setTaskAssignees(taskId: string, userIds: string[]) {
   if (added.length) {
     const info = await prisma.task.findUniqueOrThrow({
       where: { id: taskId },
-      select: { dueDate: true, board: { select: { name: true } } },
+      select: {
+        dueDate: true,
+        status: true,
+        groupId: true,
+        parentId: true,
+        board: { select: { name: true, autoGroupByStatus: true, statusConfig: true } },
+      },
     });
+    // Automatización: al asignar a alguien, una tarea «Sin asignar» pasa a «Por hacer».
+    // Si ya avanzó (en curso, cerrada, etc.) no se toca.
+    if (info.status === "UNASSIGNED") {
+      await prisma.task.update({ where: { id: taskId }, data: { status: "TODO", completedAt: null } });
+      const label = asStatusConfig(info.board.statusConfig).labels?.TODO ?? statusMeta("TODO").label;
+      await log(user, "task.status", `cambió el estado de «${t.title}» a ${label} (automático al asignar)`, { boardId: t.boardId, taskId });
+      if (info.board.autoGroupByStatus && !info.parentId) {
+        await placeInStatusGroup(t.boardId, { id: taskId, status: "TODO", groupId: info.groupId });
+      }
+    }
     const due = info.dueDate ? info.dueDate.toLocaleDateString("es", { day: "numeric", month: "long", timeZone: "UTC" }) : null;
     await notify(user, added, {
       text: `te asignó la tarea «${t.title}»`,
